@@ -1,0 +1,29 @@
+{
+  "name": "agent-router",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": "^22.13.0 || ^24.0.0 || ^26.0.0"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env scripts/dev.js",
+    "start": "node --env-file-if-exists=.env src/main.js",
+    "test": "vitest run tests",
+    "test:e2e": "node --env-file-if-exists=.env evaluations/live.js"
+  },
+  "dependencies": {
+    "@ai-sdk/mcp": "2.0.106",
+    "@ai-sdk/openai": "4.0.125",
+    "ai": "7.0.184",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
+    "express": "5.3.0",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "vitest": "5.1.2"
+  }
+}

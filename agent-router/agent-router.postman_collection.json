@@ -1,0 +1,189 @@
+{
+  "info": {
+    "name": "AgentRouter V1",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Start AgentRouter with npm run dev. For scenario F, start the MCP services independently and stop Orders after the Router is ready. Scenario G is exercised with controlled inputs by npm test."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:3000"
+    },
+    {
+      "key": "conversationId",
+      "value": "postman-demo"
+    },
+    {
+      "key": "traceId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "A · Order status",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/chat",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"What is the status of order ORD-1001?\"\n}"
+        }
+      }
+    },
+    {
+      "name": "B · Case investigation",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/chat",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"Investigate case CASE-1001 and summarize its history.\"\n}"
+        }
+      }
+    },
+    {
+      "name": "C · Orders and cases",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/chat",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"Show my pending orders and their associated open support cases.\"\n}"
+        }
+      }
+    },
+    {
+      "name": "D1 · Pending orders",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/chat",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"Show my pending orders.\",\n  \"conversationId\": \"{{conversationId}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "D2 · Cases for the first order",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/chat",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"Are there any open cases associated with the first order?\",\n  \"conversationId\": \"{{conversationId}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "E · Unknown order",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/chat",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"What is the status of order ORD-9999?\"\n}"
+        }
+      }
+    },
+    {
+      "name": "F · Order status during outage",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/chat",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"message\": \"What is the status of order ORD-1001?\"\n}"
+        }
+      }
+    },
+    {
+      "name": "Diagnostics",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/health"
+          }
+        },
+        {
+          "name": "Capabilities",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/capabilities"
+          }
+        },
+        {
+          "name": "Agents",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/agents"
+          }
+        },
+        {
+          "name": "MCP servers",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/mcp-servers"
+          }
+        },
+        {
+          "name": "Trace",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/traces/{{traceId}}"
+          }
+        },
+        {
+          "name": "G · Governance issues",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/governance/issues"
+          }
+        }
+      ]
+    }
+  ]
+}

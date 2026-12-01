@@ -1,0 +1,19 @@
+[
+  {
+    "id": "orders",
+    "url": "http://127.0.0.1:3001/mcp",
+    "exposeToRouter": true,
+    "allowedTools": [
+      "getOrders",
+      "getOrderDetails",
+      "getOrderStatus"
+    ],
+    "owner": "orders-team"
+  },
+  {
+    "id": "cases",
+    "url": "http://127.0.0.1:3002/mcp",
+    "exposeToRouter": false,
+    "owner": "cases-team"
+  }
+]
