@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import config from '../config/index.js';
+import { createCasesAgent } from '../../cases-agent/app.js';
 import { casesApp } from '../../cases-mcp/app.js';
 import { ordersApp } from '../../orders-mcp/app.js';
 import { createApplication } from '../src/app.js';
@@ -30,7 +31,10 @@ async function evaluate() {
     const cases = await start(casesApp());
     const settings = structuredClone(config);
     settings.mcp.find(({ id }) => id === 'orders').url = orders.url + '/mcp';
-    settings.mcp.find(({ id }) => id === 'cases').url = cases.url + '/mcp';
+    const specialist = await createCasesAgent({ mcpUrl: cases.url + '/mcp' });
+    cleanups.push(specialist.close);
+    const remote = await start(specialist.app);
+    settings.agents.find(({ id }) => id === 'cases').url = remote.url + '/api/tasks';
     const application = await createApplication(settings, { debug: true });
     cleanups.push(application.close);
     const { url } = await start(application.app);
@@ -45,7 +49,10 @@ async function evaluate() {
       assert.equal(response.status, 200, JSON.stringify(body));
       const trace = await fetch(url + '/api/traces/' + body.traceId).then((res) => res.json());
       const tools = trace.events.filter(({ event }) => event === 'tool.finished');
+      const evidence = tools.filter(({ capability }) => capability === 'delegate_cases')
+        .flatMap(({ output }) => output?.evidence ?? []);
       return {
+        evidence,
         text: body.response,
         tools,
         used: (name) => tools.some(({ capability, failed }) => capability === name && !failed),
@@ -60,9 +67,9 @@ async function evaluate() {
     console.log('PASS A  Direct MCP');
 
     const investigation = await chat('Investigate case CASE-1001 and summarize its history.');
-    for (const tool of ['delegate_cases', 'cases_getCaseDetails', 'cases_getCaseHistory']) {
-      assert.ok(investigation.used(tool), tool);
-    }
+    assert.ok(investigation.used('delegate_cases'));
+    assert.ok(investigation.evidence.some(({ result }) => result?.case?.caseId === 'CASE-1001'));
+    assert.ok(investigation.evidence.some(({ result }) => result?.caseId === 'CASE-1001' && result.history?.length));
     assert.match(investigation.text, /fulfill?ment/i);
     assert.match(investigation.text, /estimat/i);
     assert.doesNotMatch(investigation.text, /\b(?:resolved|closed)\s+on\b/i);
@@ -70,12 +77,11 @@ async function evaluate() {
     console.log('PASS B  Cases delegation');
 
     const hybrid = await chat('Show my pending orders and their associated open support cases.');
-    for (const tool of ['orders_getOrders', 'delegate_cases', 'cases_getCases']) assert.ok(hybrid.used(tool), tool);
+    for (const tool of ['orders_getOrders', 'delegate_cases']) assert.ok(hybrid.used(tool), tool);
     for (const suffix of ['1001', '1005']) {
       const orderId = 'ORD-' + suffix;
       const caseId = 'CASE-' + suffix;
-      assert.ok(hybrid.tools.some(({ capability, output }) => capability === 'cases_getCases'
-        && output?.data?.cases?.some((item) => item.orderId === orderId && item.caseId === caseId && item.status === 'OPEN')));
+      assert.ok(hybrid.evidence.some(({ result }) => result?.cases?.some((item) => item.orderId === orderId && item.caseId === caseId && item.status === 'OPEN')));
       assert.ok(hybrid.text.split(/\n|(?<=[.!?])\s/).some((line) => line.includes(orderId) && line.includes(caseId)),
         `Expected an explicit association between ${orderId} and ${caseId}`);
     }
@@ -86,7 +92,7 @@ async function evaluate() {
     checkIds(first.text, ['ORD-1001', 'ORD-1005']);
     const followup = await chat('Are there any open cases associated with the first order?', 'live-follow-up');
     assert.ok(followup.used('delegate_cases'));
-    assert.ok(followup.tools.some(({ capability, input }) => capability === 'cases_getCases' && input.orderId === 'ORD-1001'));
+    assert.ok(followup.evidence.some(({ input }) => input?.orderId === 'ORD-1001'));
     checkIds(followup.text, ['CASE-1001'], ['ORD-1001']);
     console.log('PASS D  Conversation follow-up');
 

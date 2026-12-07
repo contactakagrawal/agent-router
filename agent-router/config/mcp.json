@@ -9,11 +9,5 @@
       "getOrderStatus"
     ],
     "owner": "orders-team"
-  },
-  {
-    "id": "cases",
-    "url": "http://127.0.0.1:3002/mcp",
-    "exposeToRouter": false,
-    "owner": "cases-team"
   }
 ]

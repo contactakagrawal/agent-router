@@ -3,11 +3,13 @@ import { openai } from '@ai-sdk/openai';
 import express from 'express';
 import pino from 'pino';
 import { z } from 'zod';
-import { AgentFactory, AgentRegistry, modelFailure } from './agents.js';
+import registeredTools from '../agent-tools/index.js';
+import { AgentFactory, modelFailure } from './agents.js';
 import { CapabilityRegistry, checkCapabilityOverlap, GovernanceStore } from './capabilities.js';
 import { hash, loadPrompt, validateConfig } from './config.js';
+import { AgentRegistry } from './remote-agents.js';
 import { ConversationMemory } from './memory.js';
-import { MCPClientManager, MCPRegistry } from './mcp.js';
+import { appMimeType, MCPClientManager, MCPRegistry } from './mcp.js';
 import { span, traceSanitizer, TraceStore } from './observability.js';
 
 const chatInput = z.strictObject({
@@ -16,16 +18,18 @@ const chatInput = z.strictObject({
 });
 
 export async function createApplication(input, {
-  model, debug = process.env.NODE_ENV === 'development',
+  model, localTools = registeredTools, debug = process.env.NODE_ENV === 'development',
   logger = pino({ level: process.env.LOG_LEVEL ?? 'info' }),
 } = {}) {
   const config = validateConfig(input);
-  const configHash = hash(JSON.stringify(config));
   const agents = new AgentRegistry(config.agents);
   const servers = new MCPRegistry(config.mcp);
   const mcp = new MCPClientManager(servers);
   const governance = new GovernanceStore(config.governanceWindowMs);
-  const capabilities = new CapabilityRegistry(servers, agents.configs, governance);
+  const capabilities = new CapabilityRegistry(servers, agents.configs, governance, localTools);
+  const configHash = hash(JSON.stringify({
+    ...config, localTools: capabilities.list().filter(({ type }) => type === 'local'),
+  }));
   const sanitizer = traceSanitizer(config.trace);
   const languageModel = model ?? openai(config.model);
   const factory = new AgentFactory(languageModel, config.model, sanitizer);
@@ -35,8 +39,7 @@ export async function createApplication(input, {
 
   try {
     await mcp.connect();
-    for (const agent of agents.configs.values()) await factory.register(agent, mcp);
-    capabilities.bind(mcp, factory);
+    capabilities.bind(mcp);
     if (config.checkCapabilityOverlap) {
       await checkCapabilityOverlap(capabilities, governance, { model: languageModel, logger, configHash });
     }
@@ -72,13 +75,20 @@ export async function createApplication(input, {
       if (!res.writableEnded) controller.abort(new DOMException('Client disconnected', 'AbortError'));
     };
     res.once('close', disconnected);
+    const apps = [];
     let response;
     let errorCode;
     try {
       response = await memory.turn(conversationId, message, async (messages) => factory.run(router, {
         messages, traceContext: context, parentSpanId: requestSpan.spanId, abortSignal: controller.signal,
+        collectApp: (capability, toolResult) => apps.push({
+          type: 'mcp-app',
+          resourceUrl: `/api/apps/${encodeURIComponent(capability)}`,
+          mimeType: appMimeType,
+          toolResult,
+        }),
       }));
-      if (!controller.signal.aborted) res.json({ ...ids, response });
+      if (!controller.signal.aborted) res.json({ ...ids, response, ...(apps.length ? { apps } : {}) });
     } catch (error) {
       if (controller.signal.aborted) {
         errorCode = 'CLIENT_DISCONNECTED';
@@ -93,6 +103,24 @@ export async function createApplication(input, {
         ...requestSpan, response: sanitizer.summarizeResponse(response), error: errorCode,
         durationMs: Math.round(performance.now() - started),
       });
+    }
+  });
+
+  app.get('/api/apps/:capability', async (req, res) => {
+    const entry = capabilities.entries.get(req.params.capability);
+    if (entry?.metadata.type !== 'mcp') return fail(res, 404, 'APP_NOT_FOUND', 'MCP App not found.');
+    const { serverId, name } = entry.target;
+    try {
+      const html = await mcp.readApp(serverId, name);
+      if (html === undefined) return fail(res, 404, 'APP_NOT_FOUND', 'MCP App not found.');
+      res.set({
+        'Content-Type': appMimeType,
+        'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      }).send(html);
+    } catch {
+      fail(res, 502, 'APP_UNAVAILABLE', 'The MCP server could not provide the app view.');
     }
   });
 

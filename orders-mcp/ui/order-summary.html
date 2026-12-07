@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Order summary</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font: 14px/1.5 system-ui, sans-serif;
+      --text: var(--color-text-primary, CanvasText);
+      --muted: var(--color-text-secondary, color-mix(in srgb, CanvasText 73%, Canvas));
+      --surface: var(--color-background-primary, Canvas);
+      --subtle: var(--color-background-secondary, color-mix(in srgb, CanvasText 5%, Canvas));
+      --line: var(--color-border-secondary, color-mix(in srgb, CanvasText 16%, Canvas));
+      --focus: var(--color-ring-primary, Highlight);
+    }
+    body { margin: 0; color: var(--text); background: var(--surface); }
+    main { padding: 16px; }
+    header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 14px; }
+    h1 { margin: 0; font-size: 1.35rem; font-weight: 650; letter-spacing: -.025em; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; }
+    .control { display: grid; gap: 4px; color: var(--muted); font-size: .8rem; font-weight: 600; }
+    .select-shell { position: relative; display: block; }
+    .select-shell::after {
+      content: ''; position: absolute; inset-inline-end: 12px; top: 50%; width: 6px; height: 6px;
+      border-inline-end: 1.5px solid currentColor; border-block-end: 1.5px solid currentColor;
+      transform: translateY(-70%) rotate(45deg); pointer-events: none;
+    }
+    select {
+      appearance: none; box-sizing: border-box; min-height: 40px; width: 100%; min-width: 132px;
+      padding: 8px 30px 8px 11px; border: 1px solid var(--line); border-radius: 8px;
+      color: var(--text); background: var(--subtle); font: 500 1rem/1.3 system-ui, sans-serif;
+    }
+    select:hover:not(:disabled), tbody tr:hover { background: color-mix(in srgb, var(--text) 8%, var(--surface)); }
+    select:disabled { opacity: .65; }
+    select:focus-visible, summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    #status { margin: 12px 0 8px; color: var(--muted); font-size: .875rem; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; text-align: start; }
+    th, td { padding: 10px 12px; text-align: start; vertical-align: top; }
+    th { background: var(--subtle); color: var(--muted); font-size: .8rem; font-weight: 650; }
+    tbody td { border-block-start: 1px solid var(--line); }
+    td:first-child, td:last-child { white-space: nowrap; }
+    td:last-child { font-variant-numeric: tabular-nums; }
+    summary { cursor: pointer; font-weight: 600; border-radius: 3px; }
+    details dl { margin: 8px 0 0; white-space: normal; }
+    details dt { color: var(--muted); font-size: .8rem; }
+    details dd { margin: 0 0 6px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--subtle); color: var(--text); font-size: .75rem; font-weight: 600; white-space: nowrap; }
+    .badge[data-status="PENDING"] { background: light-dark(#fff1cc, #493710); color: light-dark(#684809, #ffda85); }
+    .badge[data-status="IN_PROGRESS"] { background: light-dark(#e6efff, #18375c); color: light-dark(#234b87, #b7d6ff); }
+    .badge[data-status="COMPLETED"] { background: light-dark(#def4e4, #1d402d); color: light-dark(#205535, #a3e4b6); }
+    .badge[data-status="CANCELLED"] { background: light-dark(#fce9e9, #552c30); color: light-dark(#873337, #ffc0c2); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1 id="heading">Order summary</h1>
+      <div class="controls">
+        <label class="control" for="filter">Status
+          <span class="select-shell">
+            <select id="filter" disabled>
+              <option value="">All statuses</option>
+              <option value="PENDING">Pending</option>
+              <option value="IN_PROGRESS">In progress</option>
+              <option value="COMPLETED">Completed</option>
+              <option value="CANCELLED">Cancelled</option>
+            </select>
+          </span>
+        </label>
+        <label class="control" for="sort">Sort by
+          <span class="select-shell">
+            <select id="sort" disabled>
+              <option value="original">Original order</option>
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+              <option value="product">Product name</option>
+            </select>
+          </span>
+        </label>
+      </div>
+    </header>
+    <p id="status" role="status">Waiting for orders…</p>
+    <div class="table-wrap" id="table" hidden>
+      <table aria-label="Orders">
+        <thead><tr><th scope="col">Order</th><th scope="col">Product</th><th scope="col">Status</th><th scope="col">Created</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </main>
+  <script>
+    const host = window.parent;
+    const heading = document.getElementById('heading');
+    const filter = document.getElementById('filter');
+    const sort = document.getElementById('sort');
+    const status = document.getElementById('status');
+    const table = document.getElementById('table');
+    const rows = document.getElementById('rows');
+    const labels = new Map(Array.from(filter.options, ({ value, text }) => [value, text]));
+    let orders = [];
+    let initialized = false;
+    let hostOrigin = '*';
+
+    function send(message) {
+      host.postMessage({ jsonrpc: '2.0', ...message }, hostOrigin);
+    }
+
+    const text = (value) => typeof value === 'string' ? value : '';
+    const statusLabel = (order) => labels.get(order.status) ?? text(order.status);
+
+    function orderRow(order) {
+      const row = document.createElement('tr');
+      const idCell = document.createElement('td');
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = text(order.orderId);
+      const fields = [
+        ['Product', text(order.productName)],
+        ['Status', statusLabel(order)],
+        ['Created', text(order.createdAt)],
+      ];
+      const detailList = document.createElement('dl');
+      for (const [name, value] of fields) {
+        const term = document.createElement('dt');
+        const description = document.createElement('dd');
+        term.textContent = name;
+        description.textContent = value;
+        detailList.append(term, description);
+      }
+      details.append(summary, detailList);
+      idCell.append(details);
+      row.append(idCell);
+      for (const [label, value] of fields) {
+        const cell = document.createElement('td');
+        if (label === 'Status') {
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.setAttribute('data-status', text(order.status));
+          badge.textContent = value;
+          cell.append(badge);
+        } else {
+          cell.textContent = value;
+        }
+        row.append(cell);
+      }
+      return row;
+    }
+
+    function render() {
+      const visible = orders.filter((order) => !filter.value || order.status === filter.value);
+      if (sort.value === 'product') {
+        visible.sort((a, b) => text(a.productName).localeCompare(text(b.productName)));
+      } else if (sort.value === 'newest' || sort.value === 'oldest') {
+        const direction = sort.value === 'oldest' ? 1 : -1;
+        visible.sort((a, b) => direction * text(a.createdAt).localeCompare(text(b.createdAt)));
+      }
+      rows.replaceChildren(...visible.map(orderRow));
+      table.hidden = visible.length === 0;
+      status.textContent = visible.length === 0 ? 'No matching orders.' : `Showing ${visible.length} of ${orders.length} orders.`;
+    }
+
+    function theme(context) {
+      if (context?.theme === 'light' || context?.theme === 'dark') {
+        document.documentElement.style.colorScheme = context.theme;
+      }
+    }
+
+    filter.addEventListener('change', render);
+    sort.addEventListener('change', render);
+    window.addEventListener('message', ({ source, origin, data }) => {
+      if (source !== host || data?.jsonrpc !== '2.0' || (hostOrigin !== '*' && origin !== hostOrigin)) return;
+      if (!initialized && data.id === 1) {
+        if (!data.result?.protocolVersion) {
+          status.textContent = 'The host could not initialize this view.';
+          return;
+        }
+        hostOrigin = origin && origin !== 'null' ? origin : '*';
+        theme(data.result.hostContext);
+        initialized = true;
+        send({ method: 'ui/notifications/initialized' });
+        new ResizeObserver(() => send({ method: 'ui/notifications/size-changed', params: {
+          height: Math.ceil(document.body.getBoundingClientRect().height),
+        } })).observe(document.body);
+        return;
+      }
+      if (!initialized) return;
+      if (data.method === 'ping' || data.method === 'ui/resource-teardown') {
+        if (data.id != null) send({ id: data.id, result: {} });
+      } else if (data.method === 'ui/notifications/host-context-changed') {
+        theme(data.params);
+      } else if (data.method === 'ui/notifications/tool-result') {
+        const result = data.params?.structuredContent;
+        const items = result?.orders;
+        if (data.params?.isError || !Array.isArray(items)) {
+          heading.textContent = 'AgentRouter response';
+          filter.disabled = true;
+          sort.disabled = true;
+          table.hidden = true;
+          status.textContent = result?.response
+            ?? data.params?.content?.find((item) => item.type === 'text')?.text
+            ?? 'Order results are unavailable.';
+          return;
+        }
+        heading.textContent = 'Order summary';
+        orders = items.filter((item) => item && typeof item === 'object');
+        filter.value = '';
+        sort.value = 'original';
+        filter.disabled = orders.length === 0;
+        sort.disabled = orders.length === 0;
+        render();
+      }
+    });
+
+    if (host === window) {
+      status.textContent = 'Open this view by calling getOrders from an MCP Apps host.';
+    } else {
+      send({ id: 1, method: 'ui/initialize', params: {
+        appInfo: { name: 'order-summary', version: '1.2.0' },
+        appCapabilities: {},
+        protocolVersion: '2026-01-26',
+      } });
+    }
+  </script>
+</body>
+</html>

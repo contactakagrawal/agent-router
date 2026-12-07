@@ -2,12 +2,12 @@ import express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 
-export function mcpApp(name, register) {
+export function mcpApp(name, register, capabilities) {
   const app = express();
   app.use(express.json({ limit: '64kb' }));
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
   app.post('/mcp', async (req, res) => {
-    const server = new McpServer({ name, version: '1.0.0' });
+    const server = new McpServer({ name, version: '1.0.0' }, { capabilities });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -29,9 +29,9 @@ export function mcpApp(name, register) {
   return app;
 }
 
-export function readTool(server, name, description, inputSchema, handler) {
+export function readTool(server, name, description, inputSchema, handler, metadata) {
   server.registerTool(name, {
-    description, inputSchema,
+    description, inputSchema, _meta: metadata,
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async (input) => {
     const result = handler(input);

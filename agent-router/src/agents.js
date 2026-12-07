@@ -1,60 +1,15 @@
-import { APICallError, Output, stepCountIs, ToolLoopAgent } from 'ai';
-import { z } from 'zod';
-import { hash, loadPrompt } from './config.js';
+import { APICallError, stepCountIs, ToolLoopAgent } from 'ai';
+import { hash } from './config.js';
 import { span } from './observability.js';
 
-const specialistOutput = Output.object({
-  schema: z.strictObject({
-    summary: z.string(),
-    outcome: z.enum(['complete', 'partial', 'unavailable']),
-  }),
-});
-
-export class AgentRegistry {
-  constructor(configs) {
-    this.configs = new Map(configs.map((config) => [config.id, config]));
-  }
-
-  list() {
-    return Array.from(this.configs.values(), ({
-      id, name, description, owner, enabled, mcpServers, allowedTools, execution,
-    }) => ({ id, name, description, owner, enabled, mcpServers, allowedTools, execution }));
-  }
-}
-
 export class AgentFactory {
-  agents = new Map();
-
   constructor(model, modelId, sanitizer) {
     this.model = model;
     this.modelId = modelId;
     this.sanitizer = sanitizer;
   }
 
-  async register(config, mcp) {
-    const tools = Object.fromEntries(config.allowedTools.map((entry) => {
-      const [serverId, name] = entry.split('.');
-      return [`${serverId}_${name}`, mcp.tool(serverId, name)];
-    }));
-    this.agents.set(config.id, {
-      ...config.execution, ...await loadPrompt(config.instructions), name: config.name, tools,
-    });
-  }
-
-  async delegate(id, { task, context }, { traceContext, parentSpanId, abortSignal }) {
-    try {
-      const result = await this.run(this.agents.get(id), {
-        messages: [{ role: 'user', content: JSON.stringify({ task, context }) }],
-        traceContext, parentSpanId, abortSignal, structured: true,
-      });
-      return { ok: result.outcome !== 'unavailable', ...result };
-    } catch (error) {
-      abortSignal?.throwIfAborted();
-      return { ok: false, error: error.name === 'TimeoutError' ? 'AGENT_TIMEOUT' : 'AGENT_FAILED' };
-    }
-  }
-
-  async run(config, { messages, traceContext, parentSpanId, abortSignal, structured = false }) {
+  async run(config, { messages, traceContext, parentSpanId, abortSignal, collectApp }) {
     const { sanitize, summarizeResponse } = this.sanitizer;
     const executionSpan = span(parentSpanId);
     const metadata = { ...executionSpan, agent: config.name, model: this.modelId, promptHash: config.promptHash };
@@ -62,7 +17,6 @@ export class AgentFactory {
     const started = performance.now();
     const deadline = AbortSignal.timeout(config.timeoutMs);
     const signal = abortSignal ? AbortSignal.any([abortSignal, deadline]) : deadline;
-    const evidence = [];
     const tools = Object.fromEntries(Object.entries(config.tools).map(([name, original]) => [name, {
       ...original,
       execute: async (input, options) => {
@@ -74,11 +28,11 @@ export class AgentFactory {
         try {
           const output = await original.execute(input, {
             ...options, abortSignal: signal,
+            collectApp: (result) => collectApp?.(name, result),
             traceContext: { ...traceContext, emit: (event, details) => emit(event, { ...trace, ...details }) },
             parentSpanId: toolSpan.spanId,
           });
           signal.throwIfAborted();
-          if (structured) evidence.push({ capability: name, spanId: toolSpan.spanId, result: output });
           emit('tool.finished', {
             ...trace, output: sanitize(output), failed: output?.ok === false,
             durationMs: Math.round(performance.now() - started),
@@ -99,7 +53,6 @@ export class AgentFactory {
         stopWhen: stepCountIs(config.maxSteps),
         maxRetries: 0,
         maxOutputTokens: 3000,
-        ...(structured ? { output: specialistOutput } : {}),
         onStepFinish: (step) => {
           emit('model.step', {
             finishReason: step.finishReason,
@@ -114,17 +67,10 @@ export class AgentFactory {
       const result = await agent.generate({ messages, abortSignal: signal });
       signal.throwIfAborted();
       if (result.finishReason !== 'stop') throw new Error('Agent did not complete');
-      const response = structured ? {
-        ...result.output,
-        outcome: evidence.some(({ result }) => !result.ok)
-          ? (evidence.some(({ result }) => result.ok) ? 'partial' : 'unavailable')
-          : result.output.outcome,
-        evidence,
-        sources: evidence.filter(({ result }) => result.ok).map(({ capability, spanId }) => ({ capability, spanId })),
-      } : result.text.trim();
-      if (!structured && !response) throw new Error('Empty agent response');
+      const response = result.text.trim();
+      if (!response) throw new Error('Empty agent response');
       emit('agent.finished', {
-        output: structured ? sanitize(response) : summarizeResponse(response), usage: tokenUsage(result.totalUsage),
+        output: summarizeResponse(response), usage: tokenUsage(result.totalUsage),
         durationMs: Math.round(performance.now() - started),
       });
       return response;

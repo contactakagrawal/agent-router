@@ -3,7 +3,9 @@ import { MockLanguageModelV4 } from 'ai/test';
 import { afterEach, describe, expect, it } from 'vitest';
 import pino from 'pino';
 import config from '../config/index.js';
+import { reportTools } from '../agent-tools/report-tools.js';
 import { ordersApp } from '../../orders-mcp/app.js';
+import { createCasesAgent } from '../../cases-agent/app.js';
 import { casesApp } from '../../cases-mcp/app.js';
 import { createApplication } from '../src/app.js';
 import { validateConfig } from '../src/config.js';
@@ -34,16 +36,19 @@ async function start(app) {
   return { close, url: `http://127.0.0.1:${server.address().port}` };
 }
 
-async function fixture(doGenerate = [], { debug = true, change = () => {} } = {}) {
+async function fixture(doGenerate = [], { debug = true, change = () => {}, localTools } = {}) {
   const orders = await start(ordersApp());
   const cases = await start(casesApp());
   const settings = structuredClone(config);
   settings.mcp[0].url = `${orders.url}/mcp`;
-  settings.mcp[1].url = `${cases.url}/mcp`;
   settings.checkCapabilityOverlap = false;
-  change(settings);
   const model = new MockLanguageModelV4({ doGenerate });
-  const application = await createApplication(settings, { model, debug, logger });
+  const specialist = await createCasesAgent({ mcpUrl: cases.url + '/mcp', model });
+  cleanups.push(specialist.close);
+  const remote = await start(specialist.app);
+  settings.agents[0].url = remote.url + '/api/tasks';
+  change(settings);
+  const application = await createApplication(settings, { model, debug, logger, localTools });
   cleanups.push(application.close);
   const { url } = await start(application.app);
   const get = (path) => fetch(url + path);
@@ -51,7 +56,7 @@ async function fixture(doGenerate = [], { debug = true, change = () => {} } = {}
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ message, conversationId }),
   });
-  return { get, chat, model, orders, cases };
+  return { get, chat, model, orders, cases, remote };
 }
 
 afterEach(async () => {
@@ -68,15 +73,25 @@ describe('startup and capability governance', () => {
     expect(() => validateConfig(settings)).toThrow();
   });
 
-  it('rejects duplicate agent IDs, missing references and invalid ownership', () => {
+  it('rejects duplicate agent IDs, invalid endpoints and invalid ownership', () => {
     const settings = structuredClone(config);
     settings.agents.push(settings.agents[0]);
     expect(() => validateConfig(settings)).toThrow('Duplicate agent ID');
     settings.agents.pop();
-    settings.agents[0].mcpServers = ['absent'];
-    expect(() => validateConfig(settings)).toThrow('unknown MCP server');
+    settings.agents[0].url = 'stdio://cases';
+    expect(() => validateConfig(settings)).toThrow();
     settings.mcp[0].owner = '';
     expect(() => validateConfig(settings)).toThrow();
+  });
+
+  it('allows specialist execution overrides and explicit disabling', async () => {
+    const { get } = await fixture([], { change: (settings) => {
+      Object.assign(settings.agents[0], { enabled: false, timeoutMs: 4000 });
+    } });
+    const [agent] = await (await get('/api/agents')).json();
+    expect(agent).toMatchObject({ enabled: false, timeoutMs: 4000 });
+    const capabilities = await (await get('/api/capabilities')).json();
+    expect(capabilities.map(({ name }) => name)).not.toContain('delegate_cases');
   });
 
   it('rejects duplicate MCP IDs before connecting', async () => {
@@ -96,6 +111,7 @@ describe('startup and capability governance', () => {
     expect(model.doGenerateCalls).toHaveLength(1);
     const prompt = JSON.stringify(model.doGenerateCalls[0].prompt);
     expect(prompt).toContain('delegate_cases');
+    expect(prompt).toContain('report_formatSummary');
     expect(prompt).toContain('inputSchema');
     expect(prompt).not.toContain('cases_getCases');
     expect(prompt).not.toContain('reportCapabilityAmbiguity');
@@ -123,10 +139,42 @@ describe('startup and capability governance', () => {
     await expect(createApplication(settings, { logger })).rejects.toThrow('Duplicate Router-visible tool name: delegate_cases');
   });
 
-  it('rejects direct sub-agent exposure and missing discovered tools', async () => {
-    const settings = structuredClone(config);
-    Object.assign(settings.mcp[1], { exposeToRouter: true, allowedTools: ['getCases', 'getCaseDetails', 'getCaseHistory'] });
-    expect(() => validateConfig(settings)).toThrow('reserved from direct Router exposure');
+  it('rejects an enabled local tool that collides with a direct MCP capability', async () => {
+    const conflict = { ...reportTools[0], name: 'orders_getOrders' };
+    await expect(createApplication(config, { logger, localTools: [conflict] }))
+      .rejects.toThrow('Duplicate Router-visible tool name: orders_getOrders');
+  });
+
+  it('keeps disabled local tools out of capability discovery and the model tool set', async () => {
+    const { get, chat, model } = await fixture([answer('Done.')], {
+      localTools: [{ ...reportTools[0], isEnabled: false }],
+    });
+    const capabilities = await (await get('/api/capabilities')).json();
+    expect(capabilities.map(({ name }) => name)).not.toContain('report_formatSummary');
+    expect((await chat('Format this report')).status).toBe(200);
+    expect(model.doGenerateCalls[0].tools.map(({ name }) => name)).not.toContain('report_formatSummary');
+  });
+
+  it('executes an enabled local tool and records its trace', async () => {
+    const { get, chat, model } = await fixture([
+      call('report_formatSummary', { title: 'Order report', facts: ['An order is pending.'] }),
+      answer('## Order report\n\n- An order is pending.'),
+    ]);
+    const capabilities = await (await get('/api/capabilities')).json();
+    expect(capabilities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'report_formatSummary', type: 'local', owner: 'reporting-team' }),
+    ]));
+    const response = await chat('Format a report titled Order report with the fact that an order is pending.');
+    expect(response.status).toBe(200);
+    const { traceId } = await response.json();
+    expect(JSON.stringify(model.doGenerateCalls[1].prompt)).toContain('An order is pending.');
+    const trace = await (await get(`/api/traces/${traceId}`)).json();
+    expect(trace.events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ event: 'tool.finished', capability: 'report_formatSummary', failed: false }),
+    ]));
+  });
+
+  it('rejects missing discovered tools', async () => {
     await expect(fixture([], { change: (settings) => settings.mcp[0].allowedTools.push('unknown') }))
       .rejects.toThrow('Configured MCP tool was not discovered: orders.unknown');
   });
@@ -137,11 +185,11 @@ describe('startup and capability governance', () => {
     const caps = await (await get('/api/capabilities')).json();
     expect(caps.map(({ name }) => name)).toEqual([
       'orders_getOrders', 'orders_getOrderDetails', 'orders_getOrderStatus', 'delegate_cases',
-      'reportCapabilityAmbiguity',
+      'report_formatSummary', 'reportCapabilityAmbiguity',
     ]);
     expect(caps.every(({ type, owner, description }) => type && owner && description)).toBe(true);
     const agents = await (await get('/api/agents')).json();
-    expect(agents[0]).toMatchObject({ id: 'cases', enabled: true, mcpServers: ['cases'] });
+    expect(agents[0]).toMatchObject({ id: 'cases', enabled: true, timeoutMs: 30000 });
     expect(agents[0]).not.toHaveProperty('instructions');
     expect((await get('/health')).status).toBe(200);
   });
@@ -192,6 +240,36 @@ describe('execution with real MCP and a scripted model', () => {
       .toMatchObject({ redacted: true, references: ['ORD-1001', 'PENDING'] });
   });
 
+  it('returns the original MCP App payload and serves its view through AgentRouter', async () => {
+    const { get, chat } = await fixture([
+      call('orders_getOrders', { status: 'PENDING' }),
+      answer('ORD-1001 and ORD-1005 are pending.'),
+      call('orders_getOrderStatus', { orderId: 'ORD-1001' }),
+      answer('ORD-1001 is pending.'),
+    ], { debug: false });
+    const response = await chat('List pending orders.');
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.response).toBe('ORD-1001 and ORD-1005 are pending.');
+    expect(body.apps).toHaveLength(1);
+    const [app] = body.apps;
+    expect(app).toMatchObject({
+      type: 'mcp-app', resourceUrl: '/api/apps/orders_getOrders', mimeType: 'text/html;profile=mcp-app',
+      toolResult: { structuredContent: { orders: [{ orderId: 'ORD-1001' }, { orderId: 'ORD-1005' }] } },
+    });
+    expect(JSON.parse(app.toolResult.content[0].text)).toEqual(app.toolResult.structuredContent);
+    const view = await get(app.resourceUrl);
+    expect(view.status).toBe(200);
+    expect(view.headers.get('content-type')).toMatch(/^text\/html;\s*profile=mcp-app\b/);
+    expect(view.headers.get('content-security-policy')).toContain('sandbox allow-scripts');
+    expect(await view.text()).toContain('<title>Order summary</title>');
+    expect((await get('/api/apps/orders_getOrderStatus')).status).toBe(404);
+    expect((await get('/api/apps/delegate_cases')).status).toBe(404);
+    const plain = await chat('Check ORD-1001.');
+    expect(plain.status).toBe(200);
+    expect(await plain.json()).not.toHaveProperty('apps');
+  });
+
   it('delegates case investigations and links child execution to the delegation call', async () => {
     const { get, chat, model } = await fixture([
       call('delegate_cases', { task: 'Investigate CASE-1001', context: null }),
@@ -207,9 +285,20 @@ describe('execution with real MCP and a scripted model', () => {
     expect(specialistTools).toEqual(['cases_getCases', 'cases_getCaseDetails', 'cases_getCaseHistory']);
     const trace = await (await get(`/api/traces/${body.traceId}`)).json();
     const delegation = trace.events.find(({ event, capability }) => event === 'tool.started' && capability === 'delegate_cases');
-    expect(trace.events.find(({ event, agent }) => event === 'agent.started' && agent === 'Cases Agent'))
-      .toMatchObject({ parentSpanId: delegation.spanId });
+    expect(trace.events.find(({ event }) => event === 'delegation.received'))
+      .toMatchObject({ spanId: delegation.spanId, remoteAgent: 'cases', outcome: 'complete' });
     expect(JSON.stringify(model.doGenerateCalls[4].prompt)).toContain('cases_getCaseHistory');
+  });
+
+  it('lets the Router respond when a remote agent is unavailable', async () => {
+    const { remote, chat, model } = await fixture([
+      call('delegate_cases', { task: 'Investigate CASE-1001', context: null }),
+      answer('The Cases Agent is unavailable.'),
+    ]);
+    await remote.close();
+    const response = await chat('Investigate CASE-1001');
+    expect(response.status).toBe(200);
+    expect(JSON.stringify(model.doGenerateCalls[1].prompt)).toContain('AGENT_FAILED');
   });
 
   it('combines both domains and retains context across turns', async () => {

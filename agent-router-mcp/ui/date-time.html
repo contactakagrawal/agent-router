@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Choose a date and time</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font: 14px/1.5 system-ui, sans-serif;
+      --text: var(--color-text-primary, CanvasText);
+      --surface: var(--color-background-primary, Canvas);
+      --border: var(--color-border-secondary, color-mix(in srgb, CanvasText 25%, Canvas));
+    }
+    body { margin: 0; color: var(--text); background: var(--surface); }
+    main { padding: 16px; }
+    h1 { margin: 0 0 12px; font-size: 1.25rem; }
+    form { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
+    label { display: grid; gap: 4px; font-weight: 600; }
+    input, button {
+      box-sizing: border-box; min-height: 40px; padding: 7px 10px;
+      border: 1px solid var(--border); border-radius: 8px; font: inherit;
+    }
+    input { background: var(--surface); color: var(--text); }
+    button { background: var(--text); color: var(--surface); cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    #status { margin: 12px 0 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Choose a date and time</h1>
+    <form id="picker">
+      <label>Date <input id="date" type="date" max="9999-12-31" required></label>
+      <label>Local time <input id="time" type="time" required></label>
+      <button id="confirm" type="submit" disabled>Confirm selection</button>
+    </form>
+    <p id="status" role="status">Connecting to the host…</p>
+  </main>
+  <script>
+    const host = window.parent;
+    const picker = document.getElementById('picker');
+    const date = document.getElementById('date');
+    const time = document.getElementById('time');
+    const confirm = document.getElementById('confirm');
+    const status = document.getElementById('status');
+    let hostOrigin = '*';
+    let ready = false;
+    let updateContext = false;
+    let nextId = 2;
+    let pendingId;
+    let pendingTimeout;
+
+    function send(message) {
+      host.postMessage({ jsonrpc: '2.0', ...message }, hostOrigin);
+    }
+
+    function finish(text) {
+      clearTimeout(pendingTimeout);
+      pendingId = undefined;
+      confirm.disabled = false;
+      status.textContent = text;
+    }
+
+    picker.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!ready || pendingId !== undefined || !picker.reportValidity()) return;
+      confirm.disabled = true;
+      status.textContent = 'Confirming selection…';
+      pendingId = nextId++;
+      pendingTimeout = setTimeout(() => finish('No confirmation received. Try again.'), 15000);
+      send({ id: pendingId, method: 'tools/call', params: {
+        name: 'confirm_date_time', arguments: { date: date.value, time: time.value },
+      } });
+    });
+
+    function theme(context) {
+      if (context?.theme === 'light' || context?.theme === 'dark') {
+        document.documentElement.style.colorScheme = context.theme;
+      }
+    }
+
+    window.addEventListener('message', ({ source, origin, data }) => {
+      if (source !== host || data?.jsonrpc !== '2.0' || (hostOrigin !== '*' && origin !== hostOrigin)) return;
+      if (!ready && data.id === 1) {
+        if (!data.result?.protocolVersion) {
+          status.textContent = 'The host could not initialize this picker.';
+          return;
+        }
+        hostOrigin = origin && origin !== 'null' ? origin : '*';
+        ready = true;
+        updateContext = Boolean(data.result.hostCapabilities?.updateModelContext);
+        theme(data.result.hostContext);
+        status.textContent = 'Select a date and local time, then confirm.';
+        confirm.disabled = false;
+        send({ method: 'ui/notifications/initialized' });
+        new ResizeObserver(() => send({ method: 'ui/notifications/size-changed', params: {
+          height: Math.ceil(document.body.getBoundingClientRect().height),
+        } })).observe(document.body);
+      } else if (ready && pendingId !== undefined && data.id === pendingId && !data.method) {
+        const selection = data.result?.structuredContent;
+        if (!selection || data.result.isError) {
+          finish('The selection could not be confirmed. Try again.');
+          return;
+        }
+        const text = `You selected ${selection.date} at ${selection.time} (local time).`;
+        finish(text);
+        if (updateContext) {
+          send({ id: nextId++, method: 'ui/update-model-context', params: {
+            content: [{ type: 'text', text }], structuredContent: selection,
+          } });
+        }
+      } else if (ready && data.method === 'ui/notifications/host-context-changed') {
+        theme(data.params);
+      } else if (ready && (data.method === 'ping' || data.method === 'ui/resource-teardown') && data.id != null) {
+        send({ id: data.id, result: {} });
+      }
+    });
+
+    if (host === window) {
+      status.textContent = 'Open this picker from an MCP Apps host.';
+    } else {
+      send({ id: 1, method: 'ui/initialize', params: {
+        appInfo: { name: 'date-time-picker', version: '1.0.0' },
+        appCapabilities: {},
+        protocolVersion: '2026-01-26',
+      } });
+    }
+  </script>
+</body>
+</html>

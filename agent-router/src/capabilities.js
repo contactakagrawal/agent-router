@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { asSchema, generateText, Output, tool } from 'ai';
 import { z } from 'zod';
+import { delegateToAgent, delegationInput } from './remote-agents.js';
 import { summarizeText } from './observability.js';
 
 export const ambiguityName = 'reportCapabilityAmbiguity';
@@ -63,10 +64,21 @@ export class GovernanceStore {
   }
 }
 
+const localToolRegistration = z.strictObject({
+  name: z.string().max(64).regex(/^[a-z][a-z0-9]*_[A-Za-z][A-Za-z0-9_]*$/),
+  owner: z.string().trim().min(1).max(1000),
+  isEnabled: z.boolean(),
+  tool: z.looseObject({
+    description: z.string().trim().min(1).max(1000),
+    inputSchema: z.instanceof(z.ZodType),
+    execute: z.custom((value) => typeof value === 'function'),
+  }),
+});
+
 export class CapabilityRegistry {
   entries = new Map();
 
-  constructor(mcpRegistry, agents, governance) {
+  constructor(mcpRegistry, agents, governance, localTools) {
     for (const server of mcpRegistry.servers.values()) {
       if (!server.exposeToRouter) continue;
       for (const name of server.allowedTools) {
@@ -76,6 +88,9 @@ export class CapabilityRegistry {
     for (const agent of agents.values()) {
       if (agent.enabled) this.add(`delegate_${agent.id}`, 'agent', agent.owner, agent);
     }
+    for (const { name, owner, isEnabled, tool } of z.array(localToolRegistration).parse(localTools)) {
+      if (isEnabled) this.add(name, 'local', owner, tool);
+    }
     this.add(ambiguityName, 'internal', 'agent-router', governance);
   }
 
@@ -84,7 +99,7 @@ export class CapabilityRegistry {
     this.entries.set(name, { metadata: { name, type, owner }, target });
   }
 
-  bind(mcp, factory) {
+  bind(mcp) {
     for (const entry of this.entries.values()) {
       const { metadata, target } = entry;
       if (metadata.type === 'mcp') {
@@ -92,12 +107,11 @@ export class CapabilityRegistry {
       } else if (metadata.type === 'agent') {
         entry.tool = tool({
           description: target.description,
-          inputSchema: z.strictObject({
-            task: z.string().trim().min(1).max(4000),
-            context: z.string().max(8000).nullable(),
-          }),
-          execute: (input, options) => factory.delegate(target.id, input, options),
+          inputSchema: delegationInput,
+          execute: (input, options) => delegateToAgent(target, input, options),
         });
+      } else if (metadata.type === 'local') {
+        entry.tool = target;
       } else {
         entry.tool = tool({
           description: 'Report meaningful ambiguity between plausible Router capabilities. Supply null if none was selected.',

@@ -3,13 +3,13 @@ import { hash } from './config.js';
 
 const envelopeFields = [
   'ok', 'error', 'data', 'found', 'summary', 'outcome', 'sources', 'capability', 'spanId',
-  'evidence', 'result', 'task', 'context', 'candidateCapabilities', 'selectedCapability',
+  'evidence', 'input', 'result', 'failed', 'task', 'context', 'candidateCapabilities', 'selectedCapability',
   'severity', 'reason', 'recorded', 'issueId',
 ];
 const frameworkValues = new Set([
   'complete', 'partial', 'unavailable', 'info', 'warning', 'error', 'INVALID_TOOL_INPUT',
   'MCP_TOOL_FAILED', 'MCP_UNAVAILABLE', 'MCP_RESULT_UNAVAILABLE', 'AGENT_FAILED', 'AGENT_TIMEOUT',
-  'INVALID_REPORT', 'INVALID_CAPABILITIES',
+  'INVALID_REPORT', 'INVALID_CAPABILITIES', 'AGENT_INVALID_RESPONSE', 'needs_clarification',
 ]);
 
 export const summarizeText = (value) => ({ redacted: true, length: value.length });
@@ -21,7 +21,7 @@ export function traceSanitizer({ fields = [], numbers = [], referencePattern } =
   const wholeReference = referencePattern ? new RegExp(`^(?:${referencePattern})$`) : null;
 
   function sanitize(value, depth = 0, key = '') {
-    if (depth >= 6) return '[truncated]';
+    if (depth >= 9) return '[truncated]';
     if (typeof value === 'string') {
       const safe = value.length <= 80 && allowedFields.has(key)
         && (frameworkValues.has(value) || wholeReference?.test(value));

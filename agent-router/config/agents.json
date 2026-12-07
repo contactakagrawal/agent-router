@@ -3,20 +3,7 @@
     "id": "cases",
     "name": "Cases Agent",
     "description": "Investigates support cases, status, history and cases associated with order IDs.",
-    "instructions": "../prompts/cases.md",
-    "mcpServers": [
-      "cases"
-    ],
-    "allowedTools": [
-      "cases.getCases",
-      "cases.getCaseDetails",
-      "cases.getCaseHistory"
-    ],
-    "execution": {
-      "maxSteps": 10,
-      "timeoutMs": 30000
-    },
     "owner": "cases-team",
-    "enabled": true
+    "url": "http://127.0.0.1:3003/api/tasks"
   }
 ]

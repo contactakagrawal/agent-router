@@ -5,6 +5,13 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { unique } from './config.js';
 
+export const appMimeType = 'text/html;profile=mcp-app';
+
+function appUri(definition) {
+  const uri = definition?._meta?.ui?.resourceUri;
+  return typeof uri === 'string' && uri.startsWith('ui://') ? uri : undefined;
+}
+
 export class MCPRegistry {
   constructor(servers) {
     this.servers = new Map(servers.map((server) => [server.id, server]));
@@ -68,6 +75,7 @@ export class MCPClientManager {
     const definition = this.requireTool(serverId, name);
     const client = this.clients.get(serverId);
     const mapped = client.toolsFromDefinitions({ tools: [definition] })[name];
+    const resourceUri = appUri(definition);
     const schema = definition.inputSchema;
     const dialect = schema.$schema?.match(/2019-09|2020-12|draft-07/)?.[0] ?? 'draft-07';
     const validate = this.validators.get(dialect).compile(schema);
@@ -80,13 +88,25 @@ export class MCPClientManager {
           if (result.isError) return { ok: false, error: 'MCP_TOOL_FAILED' };
           const data = result.structuredContent ?? result.content
             ?.filter(({ type }) => type === 'text').map(({ text }) => text);
-          return data == null ? { ok: false, error: 'MCP_RESULT_UNAVAILABLE' } : { ok: true, data };
+          if (data == null) return { ok: false, error: 'MCP_RESULT_UNAVAILABLE' };
+          if (resourceUri) options?.collectApp?.(result);
+          return { ok: true, data };
         } catch {
           options?.abortSignal?.throwIfAborted();
           return { ok: false, error: 'MCP_UNAVAILABLE' };
         }
       },
     };
+  }
+
+  async readApp(serverId, name) {
+    const uri = appUri(this.definitions.get(serverId)?.get(name));
+    if (!uri) return undefined;
+    const { contents } = await this.clients.get(serverId).readResource({
+      uri, options: { signal: AbortSignal.timeout(5000) },
+    });
+    return contents.find((item) => item.uri === uri && item.mimeType === appMimeType
+      && typeof item.text === 'string')?.text;
   }
 
   async status() {
